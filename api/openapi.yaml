@@ -1,0 +1,1566 @@
+openapi: 3.1.0
+info:
+  title: ReLoop API
+  version: 0.1.0
+  summary: Reuse insights for everyday objects and fly-tipping reports.
+  description: |
+    HTTP contract for the ReLoop app. This file is the source of truth for the Java backend and the
+    Kotlin client (see `docs/plan.md` section 5).
+
+    ## Conventions
+    - All endpoints live under `/v1` except `/actuator/health` and `/admin/**`.
+    - JSON everywhere except image upload (`multipart/form-data`).
+    - Times are UTC ISO-8601 (`date-time`). IDs are UUIDv7 strings.
+    - Every request sends `X-App-Version`. The server may answer `426` with `min_version`.
+    - Errors use RFC 9457 problem details (`application/problem+json`) with a stable `code`.
+
+    ## Error codes
+    | code | status | meaning |
+    | --- | --- | --- |
+    | `validation_failed` | 400 | Request body or parameters failed validation; see `errors`. |
+    | `unauthenticated` | 401 | Missing, invalid or expired access token. |
+    | `refresh_token_invalid` | 401 | Refresh token unknown, expired or revoked. |
+    | `forbidden` | 403 | Authenticated but not allowed (for example, not the owner). |
+    | `not_found` | 404 | Resource does not exist or is not visible to the caller. |
+    | `confirmation_already_today` | 409 | The caller already confirmed this report today. |
+    | `flag_already_exists` | 409 | The caller already flagged this report. |
+    | `idempotency_key_conflict` | 409 | `Idempotency-Key` reused with a different request body. |
+    | `image_too_large` | 413 | Upload exceeds 5 MB. |
+    | `image_unsupported_type` | 415 | Upload is not a JPEG (checked by magic bytes). |
+    | `scan_image_unusable` | 422 | Image cannot be analysed (for example, people as subject, too dark). |
+    | `report_location_inaccurate` | 422 | GPS accuracy worse than 50 m. |
+    | `report_capture_too_old` | 422 | Photo captured more than 10 minutes before upload. |
+    | `upgrade_required` | 426 | App version below `min_version`. |
+    | `rate_limited` | 429 | Rate limit exceeded; see `Retry-After`. |
+    | `not_implemented` | 501 | Route reserved for a post-MVP feature. |
+    | `internal_error` | 500 | Unexpected server error. |
+  contact:
+    name: ReLoop team
+servers:
+  - url: http://localhost:8080
+    description: Local development
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+    description: Anonymous device registration and token rotation.
+  - name: scans
+    description: Object scans that return reuse, repair and value insights.
+  - name: reports
+    description: Fly-tipping reports and the public map.
+  - name: me
+    description: Account deletion and data export for the calling user.
+  - name: admin
+    description: Moderator review queue. Static admin token over an IP allowlist.
+  - name: ops
+    description: Operational endpoints.
+
+paths:
+  /v1/auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Create an anonymous user and device
+      description: Public. Rate limited per IP. Returns an access token and a refresh token.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: User and device created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshTokens
+      summary: Rotate the refresh token
+      description: |
+        Public. Exchanges a refresh token for a new access token and a new refresh token. The old
+        refresh token is revoked. Presenting an already revoked token revokes the whole token family
+        and returns `401 refresh_token_invalid`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Tokens rotated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/auth/link:
+    post:
+      tags: [auth]
+      operationId: linkIdentity
+      summary: Link an Apple or Google identity (reserved)
+      description: Post-MVP. The route is reserved and currently always returns `501 not_implemented`.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkRequest'
+      responses:
+        '204':
+          description: Identity linked (post-MVP).
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+
+  /v1/scans:
+    post:
+      tags: [scans]
+      operationId: createScan
+      summary: Upload an image and create a scan
+      description: |
+        Stores the image (EXIF stripped, re-encoded) and queues analysis. Returns `202` immediately;
+        poll `GET /v1/scans/{id}` until `status` is `complete` or `failed`.
+        Rate limit: 20 scans per user per day for anonymous users.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CreateScanForm'
+            encoding:
+              image:
+                contentType: image/jpeg
+      responses:
+        '202':
+          description: Scan accepted and queued.
+          headers:
+            Location:
+              description: URL of the created scan.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+              examples:
+                queued:
+                  $ref: '#/components/examples/ScanQueued'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [scans]
+      operationId: listScans
+      summary: List the caller's scan history
+      description: Newest first, cursor paginated. By default returns saved scans only.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: saved
+          in: query
+          description: Filter by saved state. Omit or `true` for history; `false` for unsaved scans.
+          required: false
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: A page of scans.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/scans/{scanId}:
+    parameters:
+      - $ref: '#/components/parameters/ScanId'
+    get:
+      tags: [scans]
+      operationId: getScan
+      summary: Get scan status and insight
+      description: |
+        Poll every 1 s with back-off until `status` is `complete` (then `insight` is present) or
+        `failed` (then `error` is present).
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      responses:
+        '200':
+          description: The scan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+              examples:
+                complete:
+                  $ref: '#/components/examples/ScanComplete'
+                failed:
+                  $ref: '#/components/examples/ScanFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [scans]
+      operationId: updateScan
+      summary: Save or unsave a scan
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateScanRequest'
+      responses:
+        '200':
+          description: The updated scan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [scans]
+      operationId: deleteScan
+      summary: Delete a scan and its image
+      description: Hard delete of the row and the stored image.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/reports:
+    post:
+      tags: [reports]
+      operationId: createReport
+      summary: Create a fly-tipping report
+      description: |
+        Stores the image and queues processing (blur faces and plates, moderate, classify waste).
+        The report is `pending_moderation` until processing publishes it as `open`.
+        Rejected with `422 report_location_inaccurate` when `accuracy_m` is above 50, and with
+        `422 report_capture_too_old` when `captured_at` is more than 10 minutes before receipt.
+        Rate limit: 5 reports per user per day.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CreateReportForm'
+            encoding:
+              image:
+                contentType: image/jpeg
+      responses:
+        '202':
+          description: Report accepted and queued for processing.
+          headers:
+            Location:
+              description: URL of the created report.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [reports]
+      operationId: listReportsInBbox
+      summary: Map query for reports in a bounding box
+      description: |
+        Returns at most 500 pins ordered by `last_confirmed_at` descending. `truncated` is true when
+        more reports matched. Coordinates are rounded to about 10 m. Rate limit: 60 per minute.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+        - name: bbox
+          in: query
+          required: true
+          description: '`minLng,minLat,maxLng,maxLat` in WGS 84 decimal degrees.'
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 4
+            maxItems: 4
+            items:
+              type: number
+              format: double
+          example: [-0.1500, 51.4900, -0.0800, 51.5300]
+        - name: status
+          in: query
+          required: false
+          description: Filter by status. Defaults to `open`.
+          schema:
+            type: string
+            enum: [open, cleared]
+            default: open
+        - name: category
+          in: query
+          required: false
+          description: Filter by waste category.
+          schema:
+            $ref: '#/components/schemas/WasteCategory'
+      responses:
+        '200':
+          description: Pins in the bounding box.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportMapResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/reports/{reportId}:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      tags: [reports]
+      operationId: getReport
+      summary: Get report detail
+      description: |
+        Public fields only: blurred image (short-lived signed URL), category, size, status, rounded
+        coordinates and confirmation counts. `note` is returned only to the report's author.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+              examples:
+                open:
+                  $ref: '#/components/examples/ReportOpen'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/reports/{reportId}/confirmations:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    post:
+      tags: [reports]
+      operationId: confirmReport
+      summary: Mark a report "still there" or "cleared"
+      description: |
+        One confirmation per user per report per UTC day. A report becomes `cleared` after 3
+        `cleared` confirmations from distinct users with no `still_there` in the last 48 hours.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmationRequest'
+      responses:
+        '201':
+          description: Confirmation recorded; returns the updated report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/reports/{reportId}/flags:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    post:
+      tags: [reports]
+      operationId: flagReport
+      summary: Flag a report for abuse
+      description: One flag per user per report. Three flags from distinct users hide the report pending review.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlagRequest'
+      responses:
+        '202':
+          description: Flag recorded.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me:
+    delete:
+      tags: [me]
+      operationId: deleteMe
+      summary: Delete the account and all its data
+      description: |
+        Deletes the user, devices, tokens, scans, reports, confirmations, flags and all stored images.
+        Irreversible. Required for store compliance and UK GDPR erasure requests.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      responses:
+        '204':
+          description: Account deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/me/export:
+    get:
+      tags: [me]
+      operationId: exportMe
+      summary: Export the caller's data
+      description: |
+        Asynchronous. The first call starts an export job and returns `202` with `Retry-After`.
+        Poll the same endpoint; when ready it returns `200` with a short-lived download link.
+      parameters:
+        - $ref: '#/components/parameters/AppVersion'
+      responses:
+        '200':
+          description: Export ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExport'
+        '202':
+          description: Export in progress.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataExport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/UpgradeRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/reports:
+    get:
+      tags: [admin]
+      operationId: adminListReviewQueue
+      summary: List reports awaiting review
+      description: Oldest first. Includes reports auto-hidden by flags and reports needing manual review.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: moderation_state
+          in: query
+          required: false
+          description: Defaults to `needs_review`.
+          schema:
+            $ref: '#/components/schemas/ModerationState'
+      responses:
+        '200':
+          description: A page of reports for review.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminReportPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/reports/{reportId}/decision:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    post:
+      tags: [admin]
+      operationId: adminDecideReport
+      summary: Approve, reject or clear a report
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminDecisionRequest'
+      responses:
+        '200':
+          description: Decision applied; returns the updated report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /actuator/health:
+    get:
+      tags: [ops]
+      operationId: health
+      summary: Liveness and readiness
+      description: Public. Not under `/v1`.
+      security: []
+      responses:
+        '200':
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: Service is down or not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token from `/v1/auth/register` or `/v1/auth/refresh`. Valid for 15 minutes.
+    adminToken:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
+      description: Static admin token. Accepted only from allowlisted IP ranges.
+
+  parameters:
+    AppVersion:
+      name: X-App-Version
+      in: header
+      required: true
+      description: Semantic version of the calling app build.
+      schema:
+        type: string
+        pattern: '^\d+\.\d+\.\d+$'
+      example: 0.1.0
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Client-generated unique key (UUID recommended). A retry with the same key and the same body
+        returns the original response instead of creating a duplicate. Keys are kept for 24 hours.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+      example: 0193a6f4-3b7e-7c2a-9d41-5f0e2b8c1a77
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      required: false
+      description: BCP 47 locale used for insight language and currency. Defaults to `en-GB` (GBP).
+      schema:
+        type: string
+      example: en-GB
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from the previous page's `next_cursor`.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    ScanId:
+      name: scanId
+      in: path
+      required: true
+      description: Scan id.
+      schema:
+        $ref: '#/components/schemas/Id'
+    ReportId:
+      name: reportId
+      in: path
+      required: true
+      description: Report id.
+      schema:
+        $ref: '#/components/schemas/Id'
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 0
+
+  responses:
+    BadRequest:
+      description: Validation failed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/validation-failed
+            title: Request validation failed
+            status: 400
+            code: validation_failed
+            errors:
+              - field: bbox
+                message: must contain exactly 4 numbers
+    Unauthorized:
+      description: Missing, invalid or expired credentials.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/unauthenticated
+            title: Authentication required
+            status: 401
+            code: unauthenticated
+    Forbidden:
+      description: Not allowed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/forbidden
+            title: Forbidden
+            status: 403
+            code: forbidden
+    NotFound:
+      description: Not found.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/not-found
+            title: Not found
+            status: 404
+            code: not_found
+    Conflict:
+      description: Conflicts with existing state.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/confirmation-already-today
+            title: Already confirmed today
+            status: 409
+            code: confirmation_already_today
+    PayloadTooLarge:
+      description: Image larger than 5 MB.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/image-too-large
+            title: Image too large
+            status: 413
+            code: image_too_large
+    UnsupportedMediaType:
+      description: Image is not a JPEG.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/image-unsupported-type
+            title: Unsupported image type
+            status: 415
+            code: image_unsupported_type
+    UnprocessableContent:
+      description: Request is well-formed but cannot be accepted.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/report-location-inaccurate
+            title: Location not accurate enough
+            status: 422
+            detail: GPS accuracy was 120 m; reports need 50 m or better.
+            code: report_location_inaccurate
+    UpgradeRequired:
+      description: App version is below the minimum supported version.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/upgrade-required
+            title: Please update the app
+            status: 426
+            code: upgrade_required
+            min_version: 0.2.0
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/rate-limited
+            title: Too many requests
+            status: 429
+            code: rate_limited
+    NotImplemented:
+      description: Reserved route, not implemented yet.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/not-implemented
+            title: Not implemented
+            status: 501
+            code: not_implemented
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: /problems/internal-error
+            title: Internal error
+            status: 500
+            code: internal_error
+
+  examples:
+    ScanQueued:
+      summary: Newly created scan
+      value:
+        id: 0193a6f4-3b7e-7c2a-9d41-5f0e2b8c1a77
+        status: queued
+        saved: false
+        created_at: '2026-12-06T16:25:00.000Z'
+        updated_at: '2026-12-06T16:25:00.000Z'
+        image_url: http://localhost:8333/reloop-media/scans/0193a6f4.jpg?X-Amz-Signature=abc
+        image_url_expires_at: '2026-12-06T16:40:00.000Z'
+    ScanFailed:
+      summary: Scan that could not be analysed
+      value:
+        id: 0193a6f4-3b7e-7c2a-9d41-5f0e2b8c1a77
+        status: failed
+        saved: false
+        created_at: '2026-12-06T16:25:00.000Z'
+        updated_at: '2026-12-06T16:25:04.120Z'
+        error:
+          code: scan_image_unusable
+          message: We couldn't see a single object clearly. Try again with the object filling the frame.
+    ScanComplete:
+      summary: Completed scan with insight
+      value:
+        id: 0193a6f4-3b7e-7c2a-9d41-5f0e2b8c1a77
+        status: complete
+        saved: true
+        created_at: '2026-12-06T16:25:00.000Z'
+        updated_at: '2026-12-06T16:25:06.480Z'
+        image_url: http://localhost:8333/reloop-media/scans/0193a6f4.jpg?X-Amz-Signature=abc
+        image_url_expires_at: '2026-12-06T16:40:06.000Z'
+        insight:
+          schema_version: 1
+          object:
+            name: Wooden dining chair
+            category: furniture
+            confidence: 0.86
+            alternatives: [Kitchen chair]
+          condition:
+            grade: repairable
+            summary: Loose rear leg joint, surface scratches.
+            visible_defects: [loose joint, scratched seat]
+          current_purpose: Seating at a dining table.
+          materials:
+            - name: solid wood
+              share_estimate: most
+              recyclable: false
+            - name: steel screws
+              share_estimate: minor
+              recyclable: true
+          value:
+            currency: GBP
+            resale_low: 15
+            resale_high: 40
+            scrap_value: 0
+            basis: Comparable used chairs; condition-adjusted estimate.
+            confidence: low
+          options:
+            - type: repair
+              title: Re-glue the loose leg
+              effort: easy
+              time_minutes: 45
+              tools: [wood glue, clamps]
+              steps: [Clean old glue from the joint, Apply glue and clamp for 24 hours]
+              cost_estimate: 6
+            - type: repurpose
+              title: Plant stand
+              effort: easy
+              time_minutes: 30
+              tools: [sandpaper]
+              steps: [Sand the seat, Seal with outdoor varnish]
+            - type: donate_or_sell
+              title: List locally
+              where: [local reuse groups, online marketplaces]
+            - type: recycle
+              title: Household waste recycling centre
+              note: Wood goes to the wood skip.
+          safety_flags: []
+          disclaimers: [Value is an estimate, not a valuation.]
+    ReportOpen:
+      summary: Published report
+      value:
+        id: 0193a700-1c2d-7e3f-8a4b-6c5d7e8f9a0b
+        status: open
+        location:
+          lat: 51.5074
+          lng: -0.1278
+        waste_category: furniture
+        size_class: car_boot
+        first_seen_at: '2026-12-06T09:12:00.000Z'
+        last_confirmed_at: '2026-12-06T15:40:00.000Z'
+        confirmations:
+          still_there: 2
+          cleared: 0
+        image_url: http://localhost:8333/reloop-media/reports/0193a700-blurred.jpg?X-Amz-Signature=def
+        image_url_expires_at: '2026-12-06T16:40:00.000Z'
+        own: false
+
+  schemas:
+    Id:
+      type: string
+      format: uuid
+      description: UUIDv7.
+      examples: [0193a6f4-3b7e-7c2a-9d41-5f0e2b8c1a77]
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details with ReLoop extensions.
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          description: Problem type, relative to the API base URL, for example `/problems/rate-limited`.
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Stable machine-readable code; see the error code table in the API description.
+        request_id:
+          type: string
+          description: Correlates with server logs.
+        min_version:
+          type: string
+          description: Present on `426` only.
+        errors:
+          type: array
+          description: Field errors, present on `validation_failed`.
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+    Platform:
+      type: string
+      enum: [ios, android]
+
+    RegisterRequest:
+      type: object
+      required: [platform, app_version, device_install_id]
+      properties:
+        platform:
+          $ref: '#/components/schemas/Platform'
+        app_version:
+          type: string
+          pattern: '^\d+\.\d+\.\d+$'
+          examples: [0.1.0]
+        device_install_id:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Random id generated on first launch and kept for the life of the install.
+          examples: [6f1d2c9a-8b7e-4a3f-9c2d-1e0f5a6b7c8d]
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          minLength: 1
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, refresh_token, refresh_expires_in, user_id, device_id]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds.
+          examples: [900]
+        refresh_token:
+          type: string
+        refresh_expires_in:
+          type: integer
+          description: Refresh token lifetime in seconds.
+          examples: [2592000]
+        user_id:
+          $ref: '#/components/schemas/Id'
+        device_id:
+          $ref: '#/components/schemas/Id'
+    LinkRequest:
+      type: object
+      required: [provider, id_token]
+      properties:
+        provider:
+          type: string
+          enum: [apple, google]
+        id_token:
+          type: string
+
+    ScanStatus:
+      type: string
+      enum: [queued, processing, complete, failed]
+    CreateScanForm:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: string
+          contentMediaType: image/jpeg
+          description: JPEG, max 5 MB, max 8000 px on either side. Downscale to about 1600 px client-side.
+        hint:
+          type: string
+          maxLength: 200
+          description: Optional user hint, for example "it's a bike pump".
+    Scan:
+      type: object
+      required: [id, status, saved, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        status:
+          $ref: '#/components/schemas/ScanStatus'
+        saved:
+          type: boolean
+        hint:
+          type:
+            - string
+            - 'null'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        image_url:
+          type: string
+          format: uri
+          description: Signed URL, valid for 15 minutes.
+        image_url_expires_at:
+          type: string
+          format: date-time
+        insight:
+          $ref: '#/components/schemas/Insight'
+        error:
+          $ref: '#/components/schemas/ScanError'
+    ScanError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          examples: [scan_image_unusable]
+        message:
+          type: string
+          description: Human-readable guidance for the user.
+    ScanPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Scan'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+          description: Pass as `cursor` to fetch the next page. `null` on the last page.
+    UpdateScanRequest:
+      type: object
+      required: [saved]
+      properties:
+        saved:
+          type: boolean
+
+    Insight:
+      type: object
+      description: Insight schema version 1 (plan section 6).
+      required: [schema_version, object, condition, current_purpose, materials, value, options, safety_flags, disclaimers]
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+        object:
+          $ref: '#/components/schemas/InsightObject'
+        condition:
+          $ref: '#/components/schemas/InsightCondition'
+        current_purpose:
+          type: string
+          maxLength: 300
+        materials:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/InsightMaterial'
+        value:
+          $ref: '#/components/schemas/InsightValue'
+        options:
+          type: array
+          minItems: 3
+          maxItems: 5
+          description: Ranked best first by environmental benefit and effort.
+          items:
+            $ref: '#/components/schemas/InsightOption'
+        safety_flags:
+          type: array
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/SafetyFlag'
+        disclaimers:
+          type: array
+          items:
+            type: string
+    InsightObject:
+      type: object
+      required: [name, category, confidence, alternatives]
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        category:
+          type: string
+          maxLength: 60
+          examples: [furniture]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Below 0.5 the app shows the top guesses and asks the user to confirm or add a hint.
+        alternatives:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+    InsightCondition:
+      type: object
+      required: [grade, summary, visible_defects]
+      properties:
+        grade:
+          type: string
+          enum: [like_new, good, worn, repairable, broken, unknown]
+        summary:
+          type: string
+          maxLength: 300
+        visible_defects:
+          type: array
+          items:
+            type: string
+    InsightMaterial:
+      type: object
+      required: [name, share_estimate, recyclable]
+      properties:
+        name:
+          type: string
+        share_estimate:
+          type: string
+          enum: [all, most, some, minor, unknown]
+        recyclable:
+          type: boolean
+    InsightValue:
+      type: object
+      description: Always a range with a confidence label; never a stated fact.
+      required: [currency, resale_low, resale_high, scrap_value, basis, confidence]
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: ISO 4217 code.
+          examples: [GBP]
+        resale_low:
+          type: number
+          minimum: 0
+        resale_high:
+          type: number
+          minimum: 0
+        scrap_value:
+          type: number
+          minimum: 0
+        basis:
+          type: string
+        confidence:
+          type: string
+          enum: [low, medium, high]
+    InsightOptionType:
+      type: string
+      enum: [repair, reuse_as_is, repurpose, donate_or_sell, recycle, dispose_safely]
+    InsightOption:
+      type: object
+      description: |
+        Fields by type: `repair`, `repurpose`, `reuse_as_is` use `effort`, `time_minutes`, `tools`,
+        `steps`, `cost_estimate`; `donate_or_sell` uses `where`; `recycle` and `dispose_safely` use
+        `note`.
+      required: [type, title]
+      properties:
+        type:
+          $ref: '#/components/schemas/InsightOptionType'
+        title:
+          type: string
+          maxLength: 120
+        effort:
+          type: string
+          enum: [easy, medium, hard]
+        time_minutes:
+          type: integer
+          minimum: 0
+        tools:
+          type: array
+          items:
+            type: string
+        steps:
+          type: array
+          items:
+            type: string
+        cost_estimate:
+          type: number
+          minimum: 0
+          description: In `value.currency`.
+        where:
+          type: array
+          items:
+            type: string
+        note:
+          type: string
+    SafetyFlag:
+      type: string
+      enum: [battery, electrical, asbestos_risk, sharp, chemical, gas_cylinder, medical, heavy]
+
+    ReportStatus:
+      type: string
+      enum: [pending_moderation, open, cleared, rejected]
+    WasteCategory:
+      type: string
+      enum: [household, furniture, appliance, electronics, construction, garden, tyres, hazardous, mixed, unknown]
+    SizeClass:
+      type: string
+      enum: [bag, multi_bag, car_boot, van_load, larger]
+    ModerationState:
+      type: string
+      enum: [pending, auto_approved, needs_review, approved, rejected]
+    LatLng:
+      type: object
+      description: WGS 84. Public responses round to about 10 m.
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+        lng:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+    CreateReportForm:
+      type: object
+      required: [image, lat, lng, accuracy_m, captured_at]
+      properties:
+        image:
+          type: string
+          contentMediaType: image/jpeg
+          description: JPEG, max 5 MB.
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+        lng:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+        accuracy_m:
+          type: number
+          minimum: 0
+          description: Horizontal accuracy in metres. Above 50 is rejected.
+        captured_at:
+          type: string
+          format: date-time
+          description: When the photo was taken. More than 10 minutes before upload is rejected.
+        note:
+          type: string
+          maxLength: 500
+          description: Optional. Visible to the author and moderators only.
+    ConfirmationCounts:
+      type: object
+      description: Confirmations in the last 48 hours.
+      required: [still_there, cleared]
+      properties:
+        still_there:
+          type: integer
+          minimum: 0
+        cleared:
+          type: integer
+          minimum: 0
+    Report:
+      type: object
+      description: Public view of a report. Never includes user ids or the unblurred image.
+      required: [id, status, location, first_seen_at, last_confirmed_at, confirmations, own]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        location:
+          $ref: '#/components/schemas/LatLng'
+        waste_category:
+          $ref: '#/components/schemas/WasteCategory'
+        size_class:
+          $ref: '#/components/schemas/SizeClass'
+        first_seen_at:
+          type: string
+          format: date-time
+        last_confirmed_at:
+          type: string
+          format: date-time
+        confirmations:
+          $ref: '#/components/schemas/ConfirmationCounts'
+        image_url:
+          type: string
+          format: uri
+          description: Signed URL of the blurred image, valid for 15 minutes. Absent until processed.
+        image_url_expires_at:
+          type: string
+          format: date-time
+        own:
+          type: boolean
+          description: True when the caller created this report.
+        note:
+          type: string
+          description: Present only when `own` is true.
+    ReportPin:
+      type: object
+      required: [id, status, location, waste_category, size_class, last_confirmed_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        location:
+          $ref: '#/components/schemas/LatLng'
+        waste_category:
+          $ref: '#/components/schemas/WasteCategory'
+        size_class:
+          $ref: '#/components/schemas/SizeClass'
+        last_confirmed_at:
+          type: string
+          format: date-time
+    ReportMapResponse:
+      type: object
+      required: [items, truncated]
+      properties:
+        items:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/ReportPin'
+        truncated:
+          type: boolean
+          description: True when more than 500 reports matched.
+    ConfirmationRequest:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [still_there, cleared]
+    FlagRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [not_waste, shows_people, private_property, inappropriate, duplicate, other]
+        detail:
+          type: string
+          maxLength: 500
+
+    DataExport:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending, ready]
+        download_url:
+          type: string
+          format: uri
+          description: Present when `ready`. Signed, valid for 15 minutes.
+        expires_at:
+          type: string
+          format: date-time
+
+    AdminReport:
+      type: object
+      description: Moderator view. Includes fields that are never public.
+      required: [id, status, moderation_state, location, accuracy_m, created_at, flag_count]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        moderation_state:
+          $ref: '#/components/schemas/ModerationState'
+        review_reasons:
+          type: array
+          items:
+            type: string
+            enum: [user_flags, residential_proximity, blur_failed, moderation_uncertain]
+        location:
+          $ref: '#/components/schemas/LatLng'
+        accuracy_m:
+          type: number
+        waste_category:
+          $ref: '#/components/schemas/WasteCategory'
+        size_class:
+          $ref: '#/components/schemas/SizeClass'
+        note:
+          type: string
+        flag_count:
+          type: integer
+          minimum: 0
+        flag_reasons:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        blurred_image_url:
+          type: string
+          format: uri
+        original_image_url:
+          type: string
+          format: uri
+          description: Admin-only, for checking redaction. Unavailable after the 30-day original deletion.
+    AdminReportPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminReport'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+    AdminDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, reject, mark_cleared]
+        reason:
+          type: string
+          maxLength: 500
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN, OUT_OF_SERVICE, UNKNOWN]

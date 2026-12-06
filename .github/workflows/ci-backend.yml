@@ -1,0 +1,50 @@
+name: ci-backend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  build:
+    name: Build, lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The Spring Boot project is created in Phase 1; until then this job passes as a no-op.
+      - name: Detect backend project
+        id: detect
+        working-directory: .
+        run: |
+          if [ -f backend/settings.gradle.kts ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::backend/ has no Gradle project yet (Phase 1); skipping build."
+          fi
+
+      - uses: actions/setup-java@v6
+        if: steps.detect.outputs.present == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.detect.outputs.present == 'true'
+
+      # `check` runs Spotless, Checkstyle and tests (Testcontainers uses the runner's Docker).
+      - name: Gradle check
+        if: steps.detect.outputs.present == 'true'
+        run: ./gradlew check --no-daemon

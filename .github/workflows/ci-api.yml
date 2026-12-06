@@ -1,0 +1,26 @@
+name: ci-api
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openapi-lint:
+    name: OpenAPI lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      # recommended-strict (redocly.yaml) makes every warning fail the job.
+      - name: Lint api/openapi.yaml
+        run: npx --yes @redocly/cli@2.87.0 lint --format=github-actions

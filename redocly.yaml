@@ -1,0 +1,16 @@
+# OpenAPI lint config. `recommended-strict` turns every warning into an error,
+# so CI enforces the Phase 0 gate: "the OpenAPI file validates with no warnings".
+extends:
+  - recommended-strict
+
+apis:
+  reloop:
+    root: api/openapi.yaml
+
+rules:
+  # Private API with no public licence.
+  info-license: off
+  info-license-strict: off
+  # The production domain is an open product decision (plan section 10); only the local
+  # dev server is listed until Phase 7 provisions staging and production.
+  no-server-example.com: off

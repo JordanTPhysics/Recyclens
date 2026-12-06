@@ -1,0 +1,5 @@
+# Each entry needs a reason. Keep this list short.
+api/openapi.yaml:
+  operation-4xx-response:
+    # Spring Actuator health only answers 200 or 503; it has no client-error responses.
+    - '#/paths/~1actuator~1health/get/responses'

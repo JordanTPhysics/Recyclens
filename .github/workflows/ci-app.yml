@@ -1,0 +1,89 @@
+name: ci-app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  android:
+    name: Android debug build, lint and shared tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The KMP project is created in Phase 3; until then this job passes as a no-op.
+      - name: Detect app project
+        id: detect
+        working-directory: .
+        run: |
+          if [ -f app/settings.gradle.kts ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::app/ has no Gradle project yet (Phase 3); skipping build."
+          fi
+
+      - uses: actions/setup-java@v6
+        if: steps.detect.outputs.present == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.detect.outputs.present == 'true'
+
+      - name: Lint (ktlint + detekt)
+        if: steps.detect.outputs.present == 'true'
+        run: ./gradlew ktlintCheck detekt --no-daemon
+
+      - name: Shared unit tests and Android debug build
+        if: steps.detect.outputs.present == 'true'
+        run: ./gradlew :shared:allTests :androidApp:assembleDebug --no-daemon
+
+  ios:
+    name: iOS simulator build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Detect app project
+        id: detect
+        working-directory: .
+        run: |
+          if [ -f app/settings.gradle.kts ] && [ -d app/iosApp ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::app/iosApp does not exist yet (Phase 3); skipping build."
+          fi
+
+      - uses: actions/setup-java@v6
+        if: steps.detect.outputs.present == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.detect.outputs.present == 'true'
+
+      - name: Build iOS simulator app
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          xcodebuild build \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
