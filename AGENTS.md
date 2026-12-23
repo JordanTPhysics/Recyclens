@@ -32,7 +32,7 @@ Work through the phases in plan section 9 in order.
 - Contract first: edit `api/openapi.yaml`, regenerate server interfaces and the Kotlin client, then
   implement. CI fails if generated code is stale.
 - Flyway migrations are append-only. Never edit an applied migration; add a new one.
-- Configuration comes from `RELOOP_*` environment variables, documented in `.env.example`.
+- Configuration comes from `RECYCLENS_*` environment variables, documented in `.env.example`.
 - Errors are RFC 9457 problem details (`application/problem+json`) with a stable `code` field.
 - Time is UTC ISO-8601 in the API and `DATETIME(3)` UTC in MySQL.
 - IDs are UUIDv7, stored as `BINARY(16)`, exposed as strings.
@@ -49,4 +49,10 @@ docker compose -f infra/docker-compose.dev.yml --env-file .env up -d
 
 # Lint the API contract (fails on any warning)
 npx @redocly/cli@2.87.0 lint api/openapi.yaml
+
+# Vision API (FastAPI Gemini proxy)
+cd vision-api
+pip install -r requirements-dev.txt
+ruff check src tests
+pytest
 ```

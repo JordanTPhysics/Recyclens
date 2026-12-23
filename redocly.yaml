@@ -4,7 +4,7 @@ extends:
   - recommended-strict
 
 apis:
-  reloop:
+  recyclens:
     root: api/openapi.yaml
 
 rules:

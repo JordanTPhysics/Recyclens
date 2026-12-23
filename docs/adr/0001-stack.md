@@ -6,7 +6,7 @@
 
 ## Context
 
-ReLoop is an iOS and Android app with two camera modes (Scan and Report), built and run by a very
+Recyclens is an iOS and Android app with two camera modes (Scan and Report), built and run by a very
 small team. The plan asks for one shared app codebase, a backend that one developer can run on a
 single VPS, and a clear path to scale out later. Agents must pin versions that were current at build
 time rather than from memory (AGENTS.md rule 6).
@@ -69,7 +69,7 @@ image cannot be pulled would break `docker compose up` for every new developer a
 Local development and CI use SeaweedFS (`chrislusf/seaweedfs`, Apache-2.0), whose default container
 command (`weed mini`) runs a single-node S3 endpoint on port 8333 and pre-creates a bucket from
 environment variables. The backend talks to it through the standard S3 API, so swapping to R2 or B2
-in staging and production only changes `RELOOP_S3_*` variables.
+in staging and production only changes `RECYCLENS_S3_*` variables.
 
 Sources:
 - <https://github.com/seaweedfs/seaweedfs/wiki/Quick-Start-with-weed-mini>
@@ -91,7 +91,7 @@ Versions verified on 2026-12-06. Later bumps go through Dependabot PRs, not this
 | GitHub Actions | `actions/checkout@v7`, `actions/setup-java@v6`, `actions/setup-node@v7`, `gradle/actions@v6` |
 
 Kotlin, Compose Multiplatform, Ktor, Koin, SQLDelight and Coil versions are pinned in
-`app/gradle/libs.versions.toml` when the app skeleton is created in Phase 3.
+`app/gradle/libs.versions.toml` (see ADR 0002).
 
 ## Consequences
 

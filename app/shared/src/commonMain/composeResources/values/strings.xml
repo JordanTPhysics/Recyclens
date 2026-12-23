@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Recyclens</string>
+    <string name="home_title">Recyclens</string>
+    <string name="home_subtitle">See what an object can become, and report rubbish that should not be there.</string>
+    <string name="home_scan_title">Scan</string>
+    <string name="home_scan_body">Photograph an everyday object for reuse, repair and value ideas.</string>
+    <string name="home_report_title">Report</string>
+    <string name="home_report_body">Log fly-tipping with a photo so others can find it on the map.</string>
+    <string name="home_open_scan">Open Scan camera</string>
+    <string name="home_open_report">Open Report camera</string>
+    <string name="logo_content_description">Recyclens logo, a camera lens in the centre of a recycling symbol</string>
+    <string name="logo_attribution">Lens icons created by ALTOP7 - Flaticon</string>
+    <string name="logo_attribution_open">Open the Flaticon lens icons page</string>
+    <string name="camera_back">Back</string>
+    <string name="camera_mode_scan">Scan</string>
+    <string name="camera_mode_report">Report</string>
+    <string name="camera_shutter">Take photo</string>
+    <string name="camera_gallery">Gallery</string>
+    <string name="camera_flash_on">Flash on</string>
+    <string name="camera_flash_off">Flash off</string>
+    <string name="camera_preview">Captured photo preview</string>
+    <string name="camera_retake">Retake</string>
+    <string name="camera_submit_scan">Analyse photo</string>
+    <string name="camera_submit_report">Submit report</string>
+    <string name="camera_unavailable">This device has no camera available. On Scan you can still pick a photo from the gallery.</string>
+    <string name="camera_permission_denied">Camera access is needed to take a photo. You can allow it from system settings.</string>
+    <string name="permission_allow">Allow</string>
+    <string name="permission_skip">Not now</string>
+    <string name="permission_camera_title">Camera access</string>
+    <string name="permission_camera_body">Recyclens needs the camera to scan objects and photograph fly-tipping. The request appears when you open the camera.</string>
+    <string name="permission_location_title">Location access</string>
+    <string name="permission_location_body">Location is optional. Allowing it pins a report on the map and saves you typing a place. You can skip this and still take photos.</string>
+    <string name="permission_notifications_title">Notifications</string>
+    <string name="permission_notifications_body">Notifications are optional. Allow them if you want Recyclens to tell you when a scan finishes. You can skip this.</string>
+</resources>

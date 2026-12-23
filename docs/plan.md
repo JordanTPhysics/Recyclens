@@ -4,7 +4,7 @@ Dec 6, 2026 · @Musa
 
 ## 1. Product summary and MVP scope
 
-The MVP is a cross-platform (iOS + Android) app with two camera modes: **Scan** turns a photo of an everyday object into reuse, repair and value insights, and **Report** logs a fly-tipping location that other users can see on a map. Working title: **ReLoop**.
+The MVP is a cross-platform (iOS + Android) app with two camera modes: **Scan** turns a photo of an everyday object into reuse, repair and value insights, and **Report** logs a fly-tipping location that other users can see on a map. Working title: **Recyclens**.
 
 **Scan mode.** The user photographs an object. The server returns what it is, its condition, its materials, an estimated resale/scrap value range, and ranked options: repair, reuse as-is, repurpose (with DIY ideas), donate/sell, or recycle correctly.
 
@@ -51,7 +51,7 @@ A single Spring Boot service (a modular monolith) behind a reverse proxy, with M
 | Database | MySQL 8.4 LTS, Flyway migrations, spatial `POINT` SRID 4326 with spatial index | Geo queries for the map without a second database |
 | Job queue | `jobs` table with `SELECT ... FOR UPDATE SKIP LOCKED` and a scheduled worker | No extra infrastructure; swap for a broker later |
 | Image storage | S3-compatible bucket (Cloudflare R2, Backblaze B2, or MinIO on the VPS) | Keeps binaries out of MySQL and off VPS disk |
-| Vision and insights | Hosted multimodal model behind `VisionAnalysisProvider` interface, structured JSON output | No model training; provider swappable |
+| Vision and insights | Gemini via the FastAPI proxy in `vision-api/`, structured JSON output (ADR 0004) | Key stays server-side; one scan call returns the insight |
 | Moderation | Provider moderation API plus server-side face and number-plate blur for Report images | Privacy and safety before images become public |
 | API contract | OpenAPI 3.1 (`openapi.yaml`), contract-first | Single source of truth for Java and Kotlin |
 | Reverse proxy | Caddy (automatic HTTPS) | Minimal config on a VPS |
@@ -61,9 +61,8 @@ A single Spring Boot service (a modular monolith) behind a reverse proxy, with M
 ### Request flow: Scan
 
 1. App captures an image, downscales it to about 1600 px on the long edge, and compresses to JPEG.
-2. `POST /v1/scans` uploads the image; the server strips EXIF, stores it, creates a `scan` and a `job`, and returns `202` with the scan id.
-3. A worker claims the job, runs moderation, calls the vision provider, validates the JSON against the insight schema, and saves the result.
-4. The app polls `GET /v1/scans/{id}` (every 1 s, backing off) until status is `complete` or `failed`.
+2. `POST /v1/scans` uploads the image to the FastAPI vision proxy (`vision-api/`). The proxy strips EXIF, calls Gemini once with `GEMINI_API_KEY`, validates the insight JSON, and returns `200` with `status: complete` (ADR 0004).
+3. History, save and delete stay specified for a later persisted scan store. The proxy does not keep images or scan rows.
 
 ### Request flow: Report
 
@@ -77,15 +76,16 @@ A single Spring Boot service (a modular monolith) behind a reverse proxy, with M
 One Git repository holds the API contract, backend, app and infrastructure so an agent can change a contract and both sides in one pull request.
 
 ```text
-reloop/
+recyclens/
 ├── AGENTS.md                 # rules for coding agents (see section 10)
 ├── docs/
 │   ├── adr/                  # architecture decision records, one file per decision
 │   └── plan.md               # this plan, kept current
 ├── api/
 │   └── openapi.yaml          # source of truth for the HTTP contract
+├── vision-api/               # FastAPI Gemini proxy (ADR 0004)
 ├── backend/                  # Java 21, Spring Boot
-│   ├── src/main/java/app/reloop/
+│   ├── src/main/java/app/recyclens/
 │   │   ├── auth/             # device registration, JWT, refresh tokens
 │   │   ├── scan/             # scan entities, controller, service
 │   │   ├── report/           # dumping reports, map queries, confirmations
@@ -112,7 +112,7 @@ reloop/
 - **Packages by feature**, not by layer, in the backend. Each feature package exposes a service interface; other packages call only that.
 - **Contract first.** Change `api/openapi.yaml`, then regenerate server interfaces and the Kotlin client, then implement. CI fails if generated code is stale.
 - **Migrations are append-only.** Never edit an applied Flyway file; add a new one.
-- **Config via environment variables** (`RELOOP_*`), documented in `.env.example`. No secrets in Git.
+- **Config via environment variables** (`RECYCLENS_*`), documented in `.env.example`. No secrets in Git.
 - **Errors** use RFC 9457 problem details with a stable `code` field the app maps to strings.
 - **Time** is UTC ISO-8601 in the API and `DATETIME(3)` UTC in MySQL.
 - **IDs** are UUIDv7 stored as `BINARY(16)`; the API shows them as strings.
@@ -157,7 +157,7 @@ All endpoints live under `/v1`, use JSON except for image upload (`multipart/for
 | `POST /v1/auth/register` | Create an anonymous user and device, return tokens | Public. Body: platform, app version, device install id. Rate limit per IP |
 | `POST /v1/auth/refresh` | Rotate refresh token, return new access token | Public. Reuse of a revoked token revokes the whole family |
 | `POST /v1/auth/link` | Link Apple or Google identity to the account | Post-MVP stub; keep the route reserved |
-| `POST /v1/scans` | Upload image, create scan | Multipart: `image` (JPEG, max 5 MB), optional `hint` text. Returns `202` + scan id |
+| `POST /v1/scans` | Upload image, analyse object | Public. Multipart: `image` (JPEG, max 5 MB), optional `hint` text. Returns `200` + complete scan with insight |
 | `GET /v1/scans/{id}` | Scan status and insight | `status`, `insight` when complete, `error` when failed |
 | `GET /v1/scans` | Saved scan history | Cursor pagination |
 | `PATCH /v1/scans/{id}` | Save or unsave | Body: `saved` |
@@ -346,6 +346,7 @@ The Report mode publishes photos taken in public places with a location, so priv
 
 ### Deployment
 
+- The vision API deploys to Google Cloud Run from `.github/workflows/deploy-vision-api.yml` (ADR 0004). `GEMINI_API_KEY` stays in Secret Manager.
 - One VPS (4 vCPU, 8 GB RAM, 80 GB SSD is enough to start) running Docker Compose: `caddy`, `backend`, `mysql`. Object storage stays off-box.
 - GitHub Actions builds the backend image, runs tests with Testcontainers, pushes to GitHub Container Registry, then SSHes to the VPS and runs a rolling `docker compose up -d` with a health check gate.
 - Nightly `mysqldump` (or Percona XtraBackup) encrypted and copied to object storage; retain 14 days. **A restore must be rehearsed and scripted (`infra/scripts/restore.sh`) before launch.**
@@ -484,7 +485,7 @@ Start by creating `AGENTS.md` in the repo root containing the rules below, then 
 
 ### Open decisions for the product owner
 
-- **App name and branding** (ReLoop is a placeholder).
+- **App name and branding** (Recyclens is a placeholder).
 - **Launch region and language.** The plan assumes the UK and English; currency defaults to GBP.
 - **Vision provider and monthly budget.** Determines the per-user daily scan cap.
 - **Accounts.** Anonymous-only at launch (assumed), or require sign-in before Report mode to deter abuse.

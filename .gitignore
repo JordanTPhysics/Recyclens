@@ -50,5 +50,13 @@ fastlane/test_output/
 # Node tooling
 node_modules/
 
+# Python (vision-api)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
 # Local data
 infra/data/

@@ -12,10 +12,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    working-directory: app
-
 jobs:
   android:
     name: Android debug build, lint and shared tests
@@ -26,13 +22,12 @@ jobs:
       # The KMP project is created in Phase 3; until then this job passes as a no-op.
       - name: Detect app project
         id: detect
-        working-directory: .
         run: |
-          if [ -f app/settings.gradle.kts ]; then
+          if [ -f settings.gradle.kts ] && [ -d app/androidApp ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::app/ has no Gradle project yet (Phase 3); skipping build."
+            echo "::notice::The KMP Gradle project is not present yet (Phase 3); skipping build."
           fi
 
       - uses: actions/setup-java@v6
@@ -43,6 +38,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
         if: steps.detect.outputs.present == 'true'
+
+      - uses: android-actions/setup-android@v4
+        if: steps.detect.outputs.present == 'true'
+
+      - name: Install Android SDK 37.2
+        if: steps.detect.outputs.present == 'true'
+        run: sdkmanager "platforms;android-37.2"
 
       - name: Lint (ktlint + detekt)
         if: steps.detect.outputs.present == 'true'
@@ -60,9 +62,8 @@ jobs:
 
       - name: Detect app project
         id: detect
-        working-directory: .
         run: |
-          if [ -f app/settings.gradle.kts ] && [ -d app/iosApp ]; then
+          if [ -f settings.gradle.kts ] && [ -d app/iosApp ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
@@ -78,11 +79,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         if: steps.detect.outputs.present == 'true'
 
+      - uses: android-actions/setup-android@v4
+        if: steps.detect.outputs.present == 'true'
+
+      - name: Install Android SDK 37.2
+        if: steps.detect.outputs.present == 'true'
+        run: sdkmanager "platforms;android-37.2"
+
       - name: Build iOS simulator app
         if: steps.detect.outputs.present == 'true'
         run: |
           xcodebuild build \
-            -project iosApp/iosApp.xcodeproj \
+            -project app/iosApp/iosApp.xcodeproj \
             -scheme iosApp \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \

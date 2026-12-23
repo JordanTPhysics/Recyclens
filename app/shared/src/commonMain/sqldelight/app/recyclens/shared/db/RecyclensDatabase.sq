@@ -1,0 +1,23 @@
+import kotlin.Boolean;
+
+CREATE TABLE scan_history (
+    id TEXT NOT NULL PRIMARY KEY,
+    status TEXT NOT NULL,
+    saved INTEGER AS Boolean NOT NULL DEFAULT 0,
+    insight_json TEXT,
+    created_at TEXT NOT NULL
+);
+
+insertScan:
+INSERT OR REPLACE INTO scan_history(id, status, saved, insight_json, created_at)
+VALUES (?, ?, ?, ?, ?);
+
+selectSavedScans:
+SELECT *
+FROM scan_history
+WHERE saved = 1
+ORDER BY created_at DESC;
+
+deleteScan:
+DELETE FROM scan_history
+WHERE id = ?;

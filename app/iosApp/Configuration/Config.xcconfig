@@ -1,0 +1,4 @@
+TEAM_ID=
+BUNDLE_ID=app.recyclens.ios
+APP_NAME=Recyclens
+IPHONEOS_DEPLOYMENT_TARGET=16.0
