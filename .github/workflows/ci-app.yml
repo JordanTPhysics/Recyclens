@@ -46,6 +46,10 @@ jobs:
         if: steps.detect.outputs.present == 'true'
         run: sdkmanager "platforms;android-37.2"
 
+      - name: Make Gradle wrapper executable
+        if: steps.detect.outputs.present == 'true'
+        run: chmod +x gradlew
+
       - name: Lint (ktlint + detekt)
         if: steps.detect.outputs.present == 'true'
         run: ./gradlew ktlintCheck detekt --no-daemon

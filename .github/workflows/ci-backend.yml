@@ -44,6 +44,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         if: steps.detect.outputs.present == 'true'
 
+      - name: Make Gradle wrapper executable
+        if: steps.detect.outputs.present == 'true'
+        run: chmod +x gradlew
+
       # `check` runs Spotless, Checkstyle and tests (Testcontainers uses the runner's Docker).
       - name: Gradle check
         if: steps.detect.outputs.present == 'true'
